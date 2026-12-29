@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Button &amp; Gold — Lagos Curling Club</title>
+<style>html,body{margin:0;height:100%;background:#07141f;overflow:hidden}canvas{display:block;margin:0 auto;height:100vh;aspect-ratio:1280/800;max-width:100vw;cursor:crosshair}</style>
+</head><body><canvas id="c" width="1280" height="800"></canvas>
+<script>
+'use strict';
+const cv=document.getElementById('c'),x=cv.getContext('2d');
+const W=1280,H=800,HOUSE={x:945,y:392},SR=17;
+const SHEET={x:70,y:138,w:1045,h:508};
+const GOLD='#f2b632',GOLD_D='#9a6a08',CRIM='#d63a4e',CRIM_D='#7c1626',INK='#0b2233';
+let stones=[],trail=[],sparks=[],state='title',end=1,turn=0,hammer='gold',score={gold:0,crim:0},endScores=[];
+let aim=0,power=0,charging=false,spin=1,sweeping=false,msg='',msgT=0,lastScorer='',shotMode=new URLSearchParams(location.search).get('shot');
+let mouse={x:900,y:392},time=0,aiTimer=0,shake=0;
+const STONES_PER_END=6,ENDS=4;
+// deterministic pebble texture
+const pebbles=[];let seed=42;const rnd=()=>{seed=(seed*1103515245+12345)%2147483648;return seed/2147483648};
+for(let i=0;i<2600;i++)pebbles.push({x:SHEET.x+rnd()*SHEET.w,y:SHEET.y+rnd()*SHEET.h,r:.6+rnd()*1.8,a:.05+rnd()*.16});
+const scratches=[];for(let i=0;i<130;i++){const sx=SHEET.x+rnd()*SHEET.w,sy=SHEET.y+rnd()*SHEET.h;scratches.push({x:sx,y:sy,l:20+rnd()*90,a:(rnd()-.5)*.25,al:.04+rnd()*.1})}
+function teamName(t){return t==='gold'?'GOLD':'CRIMSON'}
+function curTeam(){const first=hammer==='gold'?'crim':'gold';return turn%2===0?first:(first==='gold'?'crim':'gold')}
+function addStone(team,sx,sy,vx,vy,sp){const s={team,x:sx,y:sy,vx,vy,spin:sp,rot:rnd()*6.28,moving:Math.hypot(vx,vy)>1,dead:false};stones.push(s);return s}
+function resetMatch(){stones=[];trail=[];score={gold:0,crim:0};endScores=[];end=1;turn=0;hammer='gold';state='aim';say('End 1 — Crimson throws first, you hold the hammer 🔨')}
+function say(m){msg=m;msgT=4}
+function deliver(team,angle,pwr,sp){
+  const speed=260+pwr*560;
+  addStone(team,168,HOUSE.y,Math.cos(angle)*speed,Math.sin(angle)*speed,sp);
+  state='rolling';power=0;charging=false;
+}
+function aiThrow(){
+  const mine=stones.filter(s=>!s.dead&&s.team==='crim'),theirs=stones.filter(s=>!s.dead&&s.team==='gold');
+  let tx=HOUSE.x+(rnd()-.5)*50,ty=HOUSE.y+(rnd()-.5)*70,pwr=.62+rnd()*.12;
+  const bestGold=theirs.sort((a,b)=>dist(a,HOUSE)-dist(b,HOUSE))[0];
+  if(bestGold&&dist(bestGold,HOUSE)<95&&rnd()<.75){tx=bestGold.x;ty=bestGold.y;pwr=.88+rnd()*.1;say('Crimson skip calls the takeout!')}
+  else if(mine.length&&rnd()<.4){tx=HOUSE.x-190;ty=HOUSE.y+(rnd()-.5)*60;pwr=.42+rnd()*.08;say('Crimson lays a guard…')}
+  else say('Crimson draws to the house…');
+  const ang=Math.atan2(ty-HOUSE.y,tx-168)+(rnd()-.5)*.022;
+  deliver('crim',ang,Math.min(1,Math.max(.25,pwr+(rnd()-.5)*.05)),rnd()<.5?-1:1);
+}
+function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y)}
+function physics(dt){
+  let any=false;
+  for(const s of stones){if(s.dead)continue;const sp=Math.hypot(s.vx,s.vy);if(sp<2){s.vx=s.vy=0;s.moving=false;continue}
+    any=true;s.moving=true;
+    // curl: lateral acceleration grows as stone slows
+    const curl=s.spin*26*Math.max(0,1-sp/520)*(sweeping&&s.team==='gold'?.35:1);
+    const px=-s.vy/sp,py=s.vx/sp;s.vx+=px*curl*dt;s.vy+=py*curl*dt;
+    let fric=88;if(sweeping&&s.team==='gold')fric=42;
+    const ns=Math.max(0,sp-fric*dt);s.vx*=ns/sp;s.vy*=ns/sp;
+    s.x+=s.vx*dt;s.y+=s.vy*dt;s.rot+=s.spin*dt*1.4;
+    if(s.team==='gold'&&sp>40)trail.push({x:s.x,y:s.y,a:.5,r:15});
+    if(sweeping&&s.team==='gold'&&sp>40){trail.push({x:s.x+26,y:s.y-24,a:.85,r:11,brush:1});trail.push({x:s.x+34,y:s.y+20,a:.85,r:11,brush:1});
+      for(let i=0;i<2;i++)sparks.push({x:s.x+30,y:s.y+(rnd()-.5)*44,vx:60+rnd()*80,vy:(rnd()-.5)*90,life:.5})}
+    if(s.x>SHEET.x+SHEET.w+30||s.y<SHEET.y-24||s.y>SHEET.y+SHEET.h+24)s.dead=true;
+  }
+  // collisions, equal mass elastic with restitution
+  for(let i=0;i<stones.length;i++)for(let j=i+1;j<stones.length;j++){const a=stones[i],b=stones[j];if(a.dead||b.dead)continue;
+    const dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy);
+    if(d>0&&d<SR*2){const nx=dx/d,ny=dy/d,overlap=(SR*2-d)/2;a.x-=nx*overlap;a.y-=ny*overlap;b.x+=nx*overlap;b.y+=ny*overlap;
+      const rvx=b.vx-a.vx,rvy=b.vy-a.vy,vn=rvx*nx+rvy*ny;
+      if(vn<0){const imp=-vn*.92;a.vx-=imp*nx;a.vy-=imp*ny;b.vx+=imp*nx;b.vy+=imp*ny;shake=Math.min(6,Math.abs(vn)/60);
+        for(let k=0;k<10;k++)sparks.push({x:(a.x+b.x)/2,y:(a.y+b.y)/2,vx:(rnd()-.5)*220,vy:(rnd()-.5)*220,life:.45});
+        if(Math.abs(vn)>150)say('💥 Big takeout! Granite on granite!');}}
+  }
+  trail.forEach(t=>t.a-=dt*.16);trail=trail.filter(t=>t.a>0);
+  sparks.forEach(p=>{p.x+=p.vx*dt;p.y+=p.vy*dt;p.life-=dt});sparks=sparks.filter(p=>p.life>0);
+  if(state==='rolling'&&!any)endTurn();
+}
+function endTurn(){
+  turn++;
+  if(turn>=STONES_PER_END*2)return scoreEnd();
+  state='aim';aiTimer=1.1;
+  say(curTeam()==='gold'?'Your stone — aim with mouse, hold to charge, release to deliver':'Crimson to throw…');
+}
+function scoreEnd(){
+  const inHouse=stones.filter(s=>!s.dead&&dist(s,HOUSE)<=122+SR).sort((a,b)=>dist(a,HOUSE)-dist(b,HOUSE));
+  let pts=0,winner=null;
+  if(inHouse.length){winner=inHouse[0].team;for(const s of inHouse){if(s.team===winner)pts++;else break}}
+  if(winner){score[winner]+=pts;hammer=winner==='gold'?'crim':'gold';lastScorer=winner}
+  endScores.push(winner?{team:winner,pts}:{team:null,pts:0});
+  state='endbreak';
+  say(winner?`End ${end}: ${teamName(winner)} scores ${pts}! Hammer to ${teamName(hammer)}`:`End ${end}: blank end — hammer stays with ${teamName(hammer)}`);
+}
+function nextEnd(){if(end>=ENDS){state='over';return}end++;turn=0;stones=[];trail=[];state='aim';aiTimer=1.2;
+  say(`End ${end} of ${ENDS} — ${teamName(curTeam())} throws first, hammer: ${teamName(hammer)}`)}
+// ---------- drawing ----------
+function rr(x0,y0,w,h,r){x.beginPath();x.roundRect(x0,y0,w,h,r)}
+function drawSheet(){
+  // arena
+  const g=x.createLinearGradient(0,0,0,H);g.addColorStop(0,'#0a2a42');g.addColorStop(.55,'#071a2a');g.addColorStop(1,'#04101c');
+  x.fillStyle=g;x.fillRect(0,0,W,H);
+  // crowd dots + banners
+  for(let i=0;i<340;i++){x.fillStyle=`hsla(${(i*47)%360},55%,${38+(i%5)*7}%,.5)`;x.beginPath();x.arc((i*173)%W,18+((i*89)%86),2.6,0,7);x.fill()}
+  x.fillStyle='rgba(4,16,28,.72)';x.fillRect(0,104,W,26);
+  x.font='700 15px system-ui';x.textAlign='center';
+  const banners=['LAGOS CURLING CLUB','BUTTON & GOLD','HARMATTAN CLASSIC','GRANITE • ICE • GLORY'];
+  banners.forEach((b,i)=>{x.fillStyle=i%2?'#ffd97a':'#9fd8f2';x.fillText('✦ '+b+' ✦',180+i*310,122)});
+  // boards + ice
+  x.save();x.shadowColor='rgba(0,0,0,.65)';x.shadowBlur=34;x.shadowOffsetY=14;
+  rr(SHEET.x-14,SHEET.y-14,SHEET.w+28,SHEET.h+28,26);x.fillStyle='#123a56';x.fill();x.restore();
+  const ig=x.createLinearGradient(SHEET.x,0,SHEET.x+SHEET.w,0);
+  ig.addColorStop(0,'#cfeaf6');ig.addColorStop(.45,'#eaf7fc');ig.addColorStop(.8,'#d7eef8');ig.addColorStop(1,'#bfe2f2');
+  rr(SHEET.x,SHEET.y,SHEET.w,SHEET.h,18);x.fillStyle=ig;x.fill();
+  x.save();rr(SHEET.x,SHEET.y,SHEET.w,SHEET.h,18);x.clip();
+  for(const p of pebbles){x.fillStyle=`rgba(255,255,255,${p.a})`;x.beginPath();x.arc(p.x,p.y,p.r,0,7);x.fill()}
+  x.strokeStyle='rgba(90,150,185,.35)';x.lineWidth=1;
+  for(const s of scratches){x.globalAlpha=s.al;x.beginPath();x.moveTo(s.x,s.y);x.lineTo(s.x+Math.cos(s.a)*s.l,s.y+Math.sin(s.a)*s.l);x.stroke()}
+  x.globalAlpha=1;
+  x.fillStyle='rgba(43,108,176,.07)';x.fillRect(SHEET.x,SHEET.y+SHEET.h*.32,SHEET.w,SHEET.h*.36);
+  x.save();x.translate(500,HOUSE.y);x.rotate(-.02);x.textAlign='center';
+  x.font='900 64px system-ui';x.fillStyle='rgba(20,80,130,.13)';x.fillText('BUTTON & GOLD',0,8);
+  x.font='700 22px system-ui';x.fillStyle='rgba(20,80,130,.16)';x.fillText('L A G O S   C U R L I N G   C L U B',0,44);x.restore();x.textAlign='left';
+  // melted brush lane
+  for(const t of trail){x.fillStyle=t.brush?`rgba(255,205,90,${t.a*.34})`:`rgba(150,205,235,${t.a*.38})`;
+    x.beginPath();x.ellipse(t.x,t.y,t.r*1.5,t.r*.5,0,0,7);x.fill()}
+  // lines
+  x.strokeStyle='rgba(30,90,140,.55)';x.lineWidth=3;
+  x.beginPath();x.moveTo(HOUSE.x,SHEET.y);x.lineTo(HOUSE.x,SHEET.y+SHEET.h);x.stroke(); // tee
+  x.beginPath();x.moveTo(HOUSE.x-122,SHEET.y);x.lineTo(HOUSE.x-122,SHEET.y+SHEET.h);x.stroke(); // hog-ish guard line
+  x.strokeStyle='rgba(214,58,78,.75)';x.beginPath();x.moveTo(230,SHEET.y);x.lineTo(230,SHEET.y+SHEET.h);x.stroke();
+  x.strokeStyle='rgba(30,90,140,.4)';x.lineWidth=2;x.beginPath();x.moveTo(SHEET.x,HOUSE.y);x.lineTo(SHEET.x+SHEET.w,HOUSE.y);x.stroke();
+  // house rings
+  const rings=[[122,'#2b6cb0'],[84,'#f4fbff'],[46,'#d63a4e'],[15,'#f4fbff']];
+  for(const [r,c] of rings){x.beginPath();x.arc(HOUSE.x,HOUSE.y,r,0,7);x.fillStyle=c;x.fill();
+    x.strokeStyle='rgba(10,40,70,.35)';x.lineWidth=2;x.stroke()}
+  x.beginPath();x.arc(HOUSE.x,HOUSE.y,4,0,7);x.fillStyle=INK;x.fill();
+  // hack
+  x.fillStyle='#33475c';rr(140,HOUSE.y-26,16,52,5);x.fill();
+  x.restore();
+  rr(SHEET.x,SHEET.y,SHEET.w,SHEET.h,18);x.strokeStyle='rgba(160,220,250,.8)';x.lineWidth=2;x.stroke();
+}
+function drawStone(s){
+  x.save();x.translate(s.x,s.y);
+  x.fillStyle='rgba(8,30,50,.35)';x.beginPath();x.ellipse(4,7,SR,SR*.72,0,0,7);x.fill();
+  const g=x.createRadialGradient(-6,-7,3,0,0,SR+2);g.addColorStop(0,'#fdfefe');g.addColorStop(.55,'#c9d6de');g.addColorStop(1,'#7e97a6');
+  x.beginPath();x.arc(0,0,SR,0,7);x.fillStyle=g;x.fill();x.strokeStyle='rgba(40,70,95,.7)';x.lineWidth=1.6;x.stroke();
+  x.beginPath();x.arc(0,0,SR*.68,0,7);x.strokeStyle='rgba(90,120,140,.55)';x.lineWidth=3;x.stroke();
+  const c=s.team==='gold'?GOLD:CRIM,cd=s.team==='gold'?GOLD_D:CRIM_D;
+  const hg=x.createRadialGradient(-3,-4,2,0,0,11);hg.addColorStop(0,'#ffffff');hg.addColorStop(.35,c);hg.addColorStop(1,cd);
+  x.beginPath();x.arc(0,0,10.5,0,7);x.fillStyle=hg;x.fill();
+  x.rotate(s.rot);x.fillStyle='rgba(255,255,255,.92)';rr(-8,-3,16,6,3);x.fill();
+  x.fillStyle=cd;x.beginPath();x.arc(6.5,0,2.6,0,7);x.fill();
+  x.restore();
+}
+function drawAim(){
+  if(state!=='aim'||curTeam()!=='gold'||shotMode)return;
+  const sx=168,sy=HOUSE.y;
+  x.save();x.setLineDash([9,9]);x.strokeStyle='rgba(242,182,50,.95)';x.lineWidth=3.5;
+  x.beginPath();x.moveTo(sx,sy);
+  // predicted curl path
+  let px=sx,py=sy,vx=Math.cos(aim)*620,vy=Math.sin(aim)*620;
+  for(let i=0;i<90;i++){const sp=Math.hypot(vx,vy);if(sp<30)break;
+    const curl=spin*26*Math.max(0,1-sp/520);vx+=-vy/sp*curl*.045;vy+=vx/sp*curl*.045;
+    const ns=Math.max(0,sp-88*.045);vx*=ns/sp;vy*=ns/sp;px+=vx*.045;py+=vy*.045;x.lineTo(px,py)}
+  x.stroke();x.setLineDash([]);
+  x.beginPath();x.arc(px,py,SR,0,7);x.strokeStyle='rgba(242,182,50,.65)';x.lineWidth=2.5;x.stroke();
+  drawStone({team:'gold',x:sx,y:sy,rot:spin*.6});
+  x.restore();
+}
+function panel(px,py,w,h){rr(px,py,w,h,16);x.fillStyle='rgba(5,22,38,.88)';x.fill();x.strokeStyle='rgba(140,205,240,.45)';x.lineWidth=1.5;x.stroke()}
+function drawHUD(){
+  panel(70,660,1045,118);
+  x.textAlign='left';x.fillStyle='#fff';x.font='900 34px system-ui';
+  x.fillText('BUTTON & GOLD',92,700);
+  x.font='600 15px system-ui';x.fillStyle='#9fd8f2';x.fillText('Lagos Curling Club • Harmattan Classic',94,724);
+  // scoreboard
+  const bx=470;
+  x.font='800 17px system-ui';x.fillStyle=GOLD;x.fillText('● GOLD (YOU)',bx,688);
+  x.fillStyle='#ff8fa0';x.fillText('● CRIMSON (AI SKIP)',bx,722);
+  x.font='900 30px system-ui';x.fillStyle='#fff';x.textAlign='right';
+  x.fillText(score.gold,bx+208,694);x.fillText(score.crim,bx+208,728);x.textAlign='left';
+  x.font='700 16px system-ui';x.fillStyle='#cfeaf6';
+  x.fillText(`END ${Math.min(end,ENDS)} / ${ENDS}`,bx+340,688);
+  x.fillText(`HAMMER: ${teamName(hammer)} 🔨`,bx+340,722);
+  // stones remaining pips
+  for(let i=0;i<STONES_PER_END;i++){x.beginPath();x.arc(bx+238+i*17,680,6,0,7);
+    x.fillStyle=i<Math.ceil(turn/2)?'rgba(255,255,255,.18)':GOLD;x.fill();
+    x.beginPath();x.arc(bx+238+i*17,714,6,0,7);x.fillStyle=i<Math.floor(turn/2)?'rgba(255,255,255,.18)':CRIM;x.fill()}
+  // end-by-end
+  x.font='600 13px system-ui';x.fillStyle='#8fb8cf';
+  let es='Ends: ';endScores.forEach((e,i)=>{es+=`${i+1}:${e.team?(e.team==='gold'?'G':'C')+e.pts:'—'}  `});
+  x.fillText(es||'Ends: —',94,756);
+  // message
+  if(msg){x.font='700 19px system-ui';const mw=x.measureText(msg).width+44;rr(W/2-mw/2,38,mw,38,19);x.fillStyle='rgba(5,22,38,.92)';x.fill();x.strokeStyle='rgba(242,182,50,.7)';x.stroke();x.fillStyle='#ffe9a8';x.textAlign='center';x.fillText(msg,W/2,63);x.textAlign='left'}
+  // power + spin + sweep
+  if(state==='aim'&&curTeam()==='gold'&&!shotMode){
+    x.font='800 14px system-ui';x.fillStyle='#cfeaf6';x.fillText('POWER',930,688);
+    rr(930,696,160,16,8);x.fillStyle='rgba(255,255,255,.15)';x.fill();
+    const pg=x.createLinearGradient(930,0,1090,0);pg.addColorStop(0,'#57d977');pg.addColorStop(.65,'#f2b632');pg.addColorStop(1,'#d63a4e');
+    if(power>0){rr(930,696,160*power,16,8);x.fillStyle=pg;x.fill()}
+    x.fillStyle='#cfeaf6';x.fillText(`CURL ${spin>0?'↻ clockwise':'↺ counter'}  (Q/E)`,930,738);
+    x.font='600 13px system-ui';x.fillStyle='#8fb8cf';x.fillText('Hold mouse / SPACE to charge, release to deliver',930,760);
+  }
+  if(state==='rolling'&&!shotMode){x.font='900 22px system-ui';x.fillStyle=sweeping?'#ffd97a':'#cfeaf6';
+    x.textAlign='center';x.fillText(sweeping?'🧹 SWEEPING!':'Hold SPACE to SWEEP 🧹',W/2,100);x.textAlign='left'}
+}
+function overlay(title,lines,cta){
+  x.fillStyle='rgba(3,14,26,.62)';x.fillRect(0,0,W,H);
+  panel(340,215,600,370);
+  x.textAlign='center';x.fillStyle=GOLD;x.font='900 54px system-ui';x.fillText(title,W/2,300);
+  x.fillStyle='#eaf7fc';x.font='600 20px system-ui';
+  lines.forEach((l,i)=>x.fillText(l,W/2,348+i*32));
+  if(cta){const pu=1+Math.sin(time*4)*.03;x.save();x.translate(W/2,530);x.scale(pu,pu);
+    rr(-170,-30,340,60,30);const g=x.createLinearGradient(-170,0,170,0);g.addColorStop(0,'#f2b632');g.addColorStop(1,'#e07b2a');
+    x.fillStyle=g;x.fill();x.fillStyle='#241300';x.font='900 23px system-ui';x.fillText(cta,0,8);x.restore()}
+  x.textAlign='left';
+}
+function draw(){
+  x.save();if(shake>0){x.translate((rnd()-.5)*shake,(rnd()-.5)*shake);shake*=.85;if(shake<.2)shake=0}
+  drawSheet();
+  [...stones].filter(s=>!s.dead).sort((a,b)=>a.y-b.y).forEach(drawStone);
+  for(const p of sparks){x.fillStyle=`rgba(255,230,160,${p.life*1.6})`;x.beginPath();x.arc(p.x,p.y,2.4,0,7);x.fill()}
+  drawAim();drawHUD();
+  if(state==='title')overlay('BUTTON & GOLD',['Lagos Curling Club presents the Harmattan Classic','4 ends • 6 stones each • hammer wins close ones','Aim with mouse • hold to charge • Q/E for curl','Sweep with SPACE to stretch your stone home'],'▶  CLICK TO PLAY');
+  if(state==='endbreak')overlay(`END ${end} COMPLETE`,[msg,`Score — GOLD ${score.gold} : ${score.crim} CRIMSON`,end>=ENDS?'The trophy is decided…':'Stones cleared. Next end, fresh ice.'],end>=ENDS?'SEE RESULT ▶':'NEXT END ▶');
+  if(state==='over'){const win=score.gold>score.crim,drawn=score.gold===score.crim;
+    overlay(drawn?'DEAD HEAT!':win?'🏆 GOLD WINS!':'CRIMSON WINS',[`Final — GOLD ${score.gold} : ${score.crim} CRIMSON`,
+      win?'Champion of the Harmattan Classic! The button is yours.':drawn?'Honours even on the long ice. Run it back?':'The AI skip takes the trophy. Rematch?'],'↻  PLAY AGAIN')}
+  x.restore();
+}
+// ---------- demo / screenshot states ----------
+function demo(n){
+  score={gold:4,crim:3};end=3;hammer='gold';turn=7;
+  endScores=[{team:'gold',pts:2},{team:'crim',pts:3}];
+  const put=(t,dx,dy)=>addStone(t,HOUSE.x+dx,HOUSE.y+dy,0,0,1);
+  if(n==='1'){state='title';put('gold',-18,-30);put('crim',42,26);put('gold',-95,58);put('crim',-150,-44);put('gold',70,-72);put('crim',-30,88);
+    say('End 3 — Gold leads 4–3, hammer in hand 🔨')}
+  if(n==='2'){state='rolling';sweeping=true;put('crim',30,-24);put('gold',-52,40);put('crim',-120,-58);put('gold',88,64);
+    const s=addStone('gold',640,HOUSE.y-58,330,-26,1);s.moving=true;
+    for(let i=0;i<46;i++){const t=i/46;trail.push({x:300+t*330,y:HOUSE.y-30-t*26+Math.sin(t*9)*7,a:.25+t*.65,r:13});
+      trail.push({x:326+t*330,y:HOUSE.y-56-t*26,a:.5+t*.5,r:10,brush:1});trail.push({x:334+t*330,y:HOUSE.y-8-t*26,a:.5+t*.5,r:10,brush:1})}
+    say('🧹 Sweep! Gold stone curling toward the button…')}
+  if(n==='3'){state='aim';turn=10;put('gold',-10,-14);put('crim',26,20);put('gold',-58,34);put('crim',-96,-52);put('gold',64,-66);put('crim',-170,10);put('gold',-205,-88);put('crim',96,52);
+    say('Last stones — Gold sits shot rock on the button!')}
+  if(n==='4'){state='over';score={gold:7,crim:5};end=4;endScores.push({team:'gold',pts:1},{team:'gold',pts:2});
+    put('gold',-8,-10);put('gold',34,30);put('crim',-48,44);put('crim',72,-40);put('gold',-110,-70);put('crim',-160,26);
+    say('🏆 Gold takes the Harmattan Classic 7–5!')}
+}
+if(shotMode)demo(shotMode);
+// ---------- input ----------
+function pos(e){const r=cv.getBoundingClientRect();return{x:(e.clientX-r.left)*W/r.width,y:(e.clientY-r.top)*H/r.height}}
+cv.addEventListener('mousemove',e=>{mouse=pos(e);aim=Math.atan2(mouse.y-HOUSE.y,mouse.x-168);aim=Math.max(-.32,Math.min(.32,aim))});
+cv.addEventListener('mousedown',e=>{mouse=pos(e);
+  if(state==='title')return resetMatch();
+  if(state==='endbreak')return nextEnd();
+  if(state==='over')return resetMatch();
+  if(state==='aim'&&curTeam()==='gold'){charging=true;power=0}
+  if(state==='rolling')sweeping=true;});
+addEventListener('mouseup',()=>{sweeping=false;
+  if(charging&&state==='aim'&&curTeam()==='gold')deliver('gold',aim,Math.max(.18,power),spin);charging=false});
+addEventListener('keydown',e=>{
+  if(e.code==='KeyQ')spin=-1;if(e.code==='KeyE')spin=1;
+  if(e.code==='ArrowUp')aim=Math.max(-.32,aim-.008);if(e.code==='ArrowDown')aim=Math.min(.32,aim+.008);
+  if(e.code==='Space'){e.preventDefault();
+    if(state==='title'||state==='over')resetMatch();else if(state==='endbreak')nextEnd();
+    else if(state==='aim'&&curTeam()==='gold'&&!charging){charging=true;power=0}
+    else if(state==='rolling')sweeping=true;}
+  if(e.code==='KeyR')resetMatch();});
+addEventListener('keyup',e=>{if(e.code==='Space'){sweeping=false;
+  if(charging&&state==='aim'&&curTeam()==='gold')deliver('gold',aim,Math.max(.18,power),spin);charging=false}});
+let last=performance.now();
+function frame(now){const dt=Math.min(.033,(now-last)/1000);last=now;time+=dt;
+  if(msgT>0)msgT-=dt;
+  if(charging)power=Math.min(1,power+dt*.85);
+  if(!shotMode){physics(dt);
+    if(state==='aim'&&curTeam()==='crim'){aiTimer-=dt;if(aiTimer<=0)aiThrow()}}
+  draw();requestAnimationFrame(frame)}
+requestAnimationFrame(frame);
+</script></body></html>
